@@ -1,6 +1,6 @@
 # Pinned for reproducible Docker/CI builds; bump via Dependabot or release prep.
 fastapi==0.166.0
-uvicorn[standard]==0.56.0
+uvicorn[standard]==0.58.0
 pymodbus==3.16.3
 zeroconf==0.154.1
 pydantic==2.14.4
