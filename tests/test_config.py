@@ -162,6 +162,46 @@ class SettingsEnvTests(unittest.TestCase):
         self.assertFalse(settings.shelly_modbus_enable)
         self.assertTrue(settings.mdns_enable)
 
+    def test_env_strings_parse_poller_identity_and_timeouts(self) -> None:
+        """Wrong slave id or timeout would poll the wrong Alfen socket or hang."""
+        env = _without_settings_env()
+        env.update(
+            {
+                "ALFEN_HOST": "192.168.30.145",
+                "ALFEN_SLAVE_ID": "7",
+                "ALFEN_CONNECT_TIMEOUT": "1.5",
+                "SHELLY_MODBUS_UNIT_ID": "7",
+            }
+        )
+        with patch.dict(os.environ, env, clear=True):
+            settings = Settings(_env_file=None)
+
+        self.assertEqual(settings.alfen_slave_id, 7)
+        self.assertEqual(settings.alfen_connect_timeout, 1.5)
+        self.assertEqual(settings.shelly_modbus_unit_id, 7)
+
+    def test_invalid_ports_flags_and_intervals_are_rejected(self) -> None:
+        """A typo must fail startup instead of binding port 0 or flipping a flag."""
+        cases = (
+            ("HTTP_PORT", "nope"),
+            ("ALFEN_PORT", "abc"),
+            ("SHELLY_MODBUS_PORT", "502.5"),
+            ("ALFEN_USE_ENERGY", "maybe"),
+            ("SHELLY_MODBUS_ENABLE", "maybe"),
+            ("MDNS_ENABLE", "maybe"),
+            ("ALFEN_POLL_INTERVAL", "fast"),
+            ("ALFEN_CONNECT_TIMEOUT", "soon"),
+            ("ALFEN_SLAVE_ID", "1.5"),
+        )
+        for key, value in cases:
+            env = _without_settings_env()
+            env["ALFEN_HOST"] = "10.0.0.1"
+            env[key] = value
+            with self.subTest(key=key, value=value):
+                with patch.dict(os.environ, env, clear=True):
+                    with self.assertRaises(ValidationError):
+                        Settings(_env_file=None)
+
 
 if __name__ == "__main__":
     unittest.main()

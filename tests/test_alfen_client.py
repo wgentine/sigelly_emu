@@ -17,6 +17,7 @@ from unittest.mock import patch
 from pymodbus.client import ModbusTcpClient
 from pymodbus.exceptions import ModbusException
 
+import app.state.energy as energy_mod
 from app.alfen.client import AlfenClient
 from app.alfen.registers import REGISTER_COUNT, REGISTER_START, AlfenMeasurements
 from app.shelly.responses import build_em_status
@@ -683,6 +684,97 @@ class AlfenThreadTests(unittest.TestCase):
                 poller.stop()
                 self.assertIsNone(poller._thread)
                 self.assertFalse(restarted.is_alive())
+
+
+class AlfenOutageEnergyTests(unittest.TestCase):
+    """Watt-hours across Alfen faults: socket errors freeze the store, bad blocks do not."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self._clock = [1_700_000_000.0]
+        self._real_time = energy_mod.time.time
+        energy_mod.time.time = lambda: self._clock[0]
+
+    def tearDown(self) -> None:
+        energy_mod.time.time = self._real_time
+        self._tmp.cleanup()
+
+    def _store(self, name: str) -> EnergyStore:
+        return EnergyStore(
+            state_path=str(Path(self._tmp.name) / name),
+            save_interval_s=1e12,
+            use_alfen_energy=False,
+        )
+
+    def _client(self, store: EnergyStore) -> AlfenClient:
+        client = AlfenClient("127.0.0.1", port=1, on_update=store.update_from_alfen)
+        client._ensure_connected = lambda: True  # type: ignore[method-assign]
+        return client
+
+    def test_read_failure_freezes_watt_hours_until_recovery_bills_the_gap(self) -> None:
+        """A socket error must not republish, so Wh stay put until the next good poll.
+
+        Recovery then integrates the silent gap at the recovered power, not the
+        last sample. Billing that gap at the stale 3600 W would over-count.
+        """
+        store = self._store("read-fail.json")
+        client = self._client(store)
+        client._read_holding = lambda: _register_block(total_power=3600.0)  # type: ignore[method-assign]
+
+        client.poll_once()
+        self._clock[0] += 3600.0
+        client.poll_once()
+        self.assertAlmostEqual(store.state.energy.total_act, 3600.0, places=3)
+        self.assertTrue(store.state.alfen_ok)
+        self.assertEqual(store.state.alfen_errors, [])
+
+        client._read_holding = lambda: None  # type: ignore[method-assign]
+        client._last_error = "empty_registers"
+        self._clock[0] += 3600.0
+        failed = client.poll_once()
+
+        self.assertFalse(failed.raw_ok)
+        self.assertAlmostEqual(failed.total_act_power, 3600.0, places=1)
+        self.assertAlmostEqual(store.state.total_act_power, 3600.0, places=1)
+        self.assertAlmostEqual(store.state.energy.total_act, 3600.0, places=3)
+        self.assertTrue(store.state.alfen_ok)
+        self.assertEqual(store.state.alfen_errors, [])
+        self.assertNotIn("errors", build_em_status(store.snapshot()))
+        self.assertFalse(client.get_status()["last_ok"])
+        self.assertFalse(client.connected)
+
+        client._read_holding = lambda: _register_block(total_power=1800.0)  # type: ignore[method-assign]
+        self._clock[0] += 3600.0
+        recovered = client.poll_once()
+
+        self.assertTrue(recovered.raw_ok)
+        self.assertAlmostEqual(store.state.total_act_power, 1800.0, places=1)
+        self.assertAlmostEqual(store.state.energy.total_act, 7200.0, places=3)
+        self.assertTrue(store.state.alfen_ok)
+        self.assertEqual(store.state.alfen_errors, [])
+
+    def test_invalid_block_marks_the_store_failed_and_keeps_integrating(self) -> None:
+        """A short block republishes last-good power, so integrated Wh keep moving."""
+        store = self._store("short-read.json")
+        client = self._client(store)
+        client._read_holding = lambda: _register_block(total_power=3600.0)  # type: ignore[method-assign]
+
+        client.poll_once()
+        self._clock[0] += 3600.0
+        client.poll_once()
+        self.assertAlmostEqual(store.state.energy.total_act, 3600.0, places=3)
+
+        client._read_holding = lambda: [0] * 10  # type: ignore[method-assign]
+        self._clock[0] += 3600.0
+        failed = client.poll_once()
+
+        self.assertFalse(failed.raw_ok)
+        self.assertAlmostEqual(store.state.total_act_power, 3600.0, places=1)
+        self.assertAlmostEqual(store.state.energy.total_act, 7200.0, places=3)
+        self.assertFalse(store.state.alfen_ok)
+        self.assertEqual(store.state.alfen_errors, failed.errors)
+        self.assertIn("short_read", store.state.alfen_errors[0])
+        self.assertEqual(build_em_status(store.snapshot())["errors"], failed.errors)
 
 
 if __name__ == "__main__":
