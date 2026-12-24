@@ -234,8 +234,23 @@ class ModbusLifecycleTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail("modbus server did not listen")
 
-    def _read_fc04(self, port: int) -> bytes:
-        request = bytes([0x12, 0x34, 0x00, 0x00, 0x00, 0x06, 0x07, 0x04, 0x03, 0xFC, 0x00, 0x02])
+    def _read_fc04(self, port: int, address: int = 1020) -> bytes:
+        request = bytes(
+            [
+                0x12,
+                0x34,
+                0x00,
+                0x00,
+                0x00,
+                0x06,
+                0x07,
+                0x04,
+                (address >> 8) & 0xFF,
+                address & 0xFF,
+                0x00,
+                0x02,
+            ]
+        )
         with socket.create_connection(("127.0.0.1", port), timeout=2) as sock:
             sock.settimeout(2)
             sock.sendall(request)
@@ -246,6 +261,14 @@ class ModbusLifecycleTests(unittest.TestCase):
                     break
                 buf += chunk
             return buf
+
+    def _fc04_float(self, port: int, address: int) -> float:
+        body = self._read_fc04(port, address)
+        self.assertEqual(body[7], 0x04)
+        self.assertEqual(body[8], 4)
+        lo = (body[9] << 8) | body[10]
+        hi = (body[11] << 8) | body[12]
+        return struct.unpack(">f", struct.pack(">HH", hi, lo))[0]
 
     def test_start_serves_input_registers_and_stop_releases_the_port(self) -> None:
         thread_errors: list[BaseException] = []
@@ -294,6 +317,22 @@ class ModbusLifecycleTests(unittest.TestCase):
         finally:
             threading.excepthook = previous_hook
         self.assertEqual(thread_errors, [])
+
+    def test_listener_serves_the_latest_meter_snapshot(self) -> None:
+        """Sigenstor polls FC04 continuously; a cached map would freeze live power."""
+        self.server.start()
+        port = self._wait_port()
+        self.assertAlmostEqual(self._fc04_float(port, 1020), 230.0, places=1)
+        self.assertAlmostEqual(self._fc04_float(port, 1013), 0.0, places=1)
+        self.assertAlmostEqual(self._fc04_float(port, 1162), 0.0, places=2)
+
+        self.store.state.a_voltage = 241.5
+        self.store.state.total_act_power = 1750.0
+        self.store.state.energy.total_act = 42.5
+
+        self.assertAlmostEqual(self._fc04_float(port, 1020), 241.5, places=1)
+        self.assertAlmostEqual(self._fc04_float(port, 1013), 1750.0, places=1)
+        self.assertAlmostEqual(self._fc04_float(port, 1162), 42.5, places=2)
 
     def test_listener_crash_is_logged_unless_shutdown_already_started(self) -> None:
         async def crash() -> None:
