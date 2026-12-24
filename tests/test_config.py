@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from pydantic import ValidationError
 
-from app.config import Settings, detect_lan_ip
+from app.config import Settings, detect_lan_ip, get_settings
 
 # pydantic-settings maps these field names to the same env keys, case-insensitively.
 _SETTINGS_ENV_KEYS = {
@@ -179,6 +179,46 @@ class SettingsEnvTests(unittest.TestCase):
         self.assertEqual(settings.alfen_slave_id, 7)
         self.assertEqual(settings.alfen_connect_timeout, 1.5)
         self.assertEqual(settings.shelly_modbus_unit_id, 7)
+
+    def test_get_settings_reads_env_and_reloads_after_cache_clear(self) -> None:
+        """The wire server boots through get_settings(); a stale cache would ignore env."""
+        get_settings.cache_clear()
+        self.addCleanup(get_settings.cache_clear)
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = os.getcwd()
+            os.chdir(tmp)
+            try:
+                env = _without_settings_env()
+                env.update(
+                    {
+                        "ALFEN_HOST": "10.2.3.4",
+                        "ALFEN_USE_ENERGY": "true",
+                        "SHELLY_MODEL": "SPEM-TESTMODEL",
+                        "SHELLY_FIRMWARE": "9.9.9",
+                        "SHELLY_FW_ID": "fw-test-id",
+                        "SHELLY_APP": "Pro3EM",
+                    }
+                )
+                with patch.dict(os.environ, env, clear=True):
+                    first = get_settings()
+                    self.assertEqual(first.alfen_host, "10.2.3.4")
+                    self.assertTrue(first.alfen_use_energy)
+                    self.assertEqual(first.shelly_model, "SPEM-TESTMODEL")
+                    self.assertEqual(first.shelly_firmware, "9.9.9")
+                    self.assertEqual(first.shelly_fw_id, "fw-test-id")
+                    self.assertEqual(first.shelly_app, "Pro3EM")
+
+                    os.environ["ALFEN_HOST"] = "10.9.9.9"
+                    cached = get_settings()
+                    self.assertIs(cached, first)
+                    self.assertEqual(cached.alfen_host, "10.2.3.4")
+
+                    get_settings.cache_clear()
+                    reloaded = get_settings()
+                    self.assertEqual(reloaded.alfen_host, "10.9.9.9")
+                    self.assertIsNot(reloaded, first)
+            finally:
+                os.chdir(previous)
 
     def test_invalid_ports_flags_and_intervals_are_rejected(self) -> None:
         """A typo must fail startup instead of binding port 0 or flipping a flag."""

@@ -66,6 +66,28 @@ class RpcHandlerTests(unittest.TestCase):
         get_missing = self.handler.handle_get_result("Nope", {})
         self.assertEqual(get_missing["error"]["code"], 404)
 
+    def test_status_follows_the_latest_store_snapshot(self) -> None:
+        """Each RPC must snapshot the store; a cached reading would hide live load."""
+        self.handler.store.state.a_voltage = 230.0
+        self.handler.store.state.total_act_power = 400.0
+        self.handler.store.state.energy.total_act = 10.0
+
+        first_em = self.handler.handle_get_result("EM.GetStatus", {"id": 0})
+        first_energy = self.handler.handle_get_result("EMData.GetStatus", {"id": 0})
+        self.assertAlmostEqual(first_em["a_voltage"], 230.0, places=1)
+        self.assertAlmostEqual(first_em["total_act_power"], 400.0, places=3)
+        self.assertAlmostEqual(first_energy["total_act"], 10.0, places=2)
+
+        self.handler.store.state.a_voltage = 241.5
+        self.handler.store.state.total_act_power = 1750.0
+        self.handler.store.state.energy.total_act = 42.5
+
+        later_em = self.handler.handle_get_result("EM.GetStatus", {"id": 0})
+        later_energy = self.handler.handle_get_result("EMData.GetStatus", {"id": 0})
+        self.assertAlmostEqual(later_em["a_voltage"], 241.5, places=1)
+        self.assertAlmostEqual(later_em["total_act_power"], 1750.0, places=3)
+        self.assertAlmostEqual(later_energy["total_act"], 42.5, places=2)
+
     def test_batch_preserves_order(self) -> None:
         results = self.handler.handle_batch(
             [
