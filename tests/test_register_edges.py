@@ -57,6 +57,46 @@ class RegisterEdgeTests(unittest.TestCase):
         self.assertAlmostEqual(parsed.c_aprt_power, 0.0, places=2)
         self.assertAlmostEqual(parsed.total_aprt_power, 500.0, places=2)
 
+    def test_published_phase_power_is_not_replaced_by_a_split(self) -> None:
+        """A published L1 watt must survive even when a current split would rewrite it.
+
+        Alfen often leaves L2/L3 power as 0xFFFF. If any phase power is present,
+        the parser must keep those published watts. Splitting the total by equal
+        currents would turn 50 W on L1 into 100 W on every phase.
+        """
+        regs = [0xFFFF] * REGISTER_COUNT
+        _put(regs, 320, 1.0)
+        _put(regs, 322, 1.0)
+        _put(regs, 324, 1.0)
+        _put(regs, 338, 50.0)
+        _put(regs, 344, 300.0)
+
+        parsed = parse_registers(regs)
+        self.assertTrue(parsed.raw_ok)
+        self.assertAlmostEqual(parsed.a_act_power, 50.0, places=2)
+        self.assertAlmostEqual(parsed.b_act_power, 0.0, places=2)
+        self.assertAlmostEqual(parsed.c_act_power, 0.0, places=2)
+        self.assertAlmostEqual(parsed.total_act_power, 300.0, places=2)
+
+    def test_export_total_splits_across_phases_with_sign_kept(self) -> None:
+        """Missing phase watts on export must stay negative after the current split.
+
+        Single-phase export often publishes only the sum register. Dropping the
+        sign would make Sigenstor treat solar or V2G export as import.
+        """
+        regs = [0xFFFF] * REGISTER_COUNT
+        _put(regs, 320, 2.0)
+        _put(regs, 322, 1.0)
+        _put(regs, 324, 1.0)
+        _put(regs, 344, -400.0)
+
+        parsed = parse_registers(regs)
+        self.assertTrue(parsed.raw_ok)
+        self.assertAlmostEqual(parsed.total_act_power, -400.0, places=2)
+        self.assertAlmostEqual(parsed.a_act_power, -200.0, places=2)
+        self.assertAlmostEqual(parsed.b_act_power, -100.0, places=2)
+        self.assertAlmostEqual(parsed.c_act_power, -100.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()
