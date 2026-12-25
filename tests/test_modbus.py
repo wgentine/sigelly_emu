@@ -121,9 +121,46 @@ class ModbusPduTests(unittest.TestCase):
         for count in (0, 126):
             pdu = bytes([0x04, 0x00, 0x00, (count >> 8) & 0xFF, count & 0xFF])
             self.assertEqual(self.server._handle_pdu(1, pdu), bytes([0x84, 0x02]))
+        # Modbus allows 125 registers; tightening that bound would break a full-map poll.
+        max_read = self.server._handle_pdu(1, bytes([0x04, 0x00, 0x00, 0x00, 125]))
+        self.assertEqual(max_read[0], 0x04)
+        self.assertEqual(max_read[1], 250)
+        self.assertEqual(len(max_read), 252)
         # Address 100 is outside the identity block and the EM block.
         gap = self.server._handle_pdu(1, bytes([0x04, 0x00, 0x64, 0x00, 0x01]))
         self.assertEqual(gap, bytes([0x04, 0x02, 0x00, 0x00]))
+
+    def test_fc04_phase_a_block_keeps_field_order(self) -> None:
+        """Sigenstor can read the phase-A group in one FC04, not only voltage.
+
+        A swapped current/power pair or a dropped PF pad would still pass the
+        two-register voltage poll.
+        """
+        self.server.store.state.a_voltage = 228.3
+        self.server.store.state.a_current = 6.1
+        self.server.store.state.a_act_power = 1380.0
+        self.server.store.state.a_aprt_power = 1403.0
+        self.server.store.state.a_pf = 0.98
+        self.server.store.state.a_freq = 49.9
+
+        resp = self.server._handle_pdu(7, bytes([0x04, 0x03, 0xFC, 0x00, 15]))
+        self.assertEqual(resp[0], 0x04)
+        self.assertEqual(resp[1], 30)
+        self.assertEqual(len(resp), 32)
+
+        def _float_at(register_offset: int) -> float:
+            offset = 2 + register_offset * 2
+            lo = (resp[offset] << 8) | resp[offset + 1]
+            hi = (resp[offset + 2] << 8) | resp[offset + 3]
+            return struct.unpack(">f", struct.pack(">HH", hi, lo))[0]
+
+        self.assertAlmostEqual(_float_at(0), 228.3, places=1)
+        self.assertAlmostEqual(_float_at(2), 6.1, places=2)
+        self.assertAlmostEqual(_float_at(4), 1380.0, places=1)
+        self.assertAlmostEqual(_float_at(6), 1403.0, places=1)
+        self.assertAlmostEqual(_float_at(8), 0.98, places=2)
+        self.assertEqual(resp[22:28], b"\x00" * 6)
+        self.assertAlmostEqual(_float_at(13), 49.9, places=1)
 
     def test_mbap_echoes_transaction_and_unit_and_rejects_bad_lengths(self) -> None:
         asyncio.run(self._mbap_session())
