@@ -361,6 +361,101 @@ class RegisterDecodeTests(unittest.TestCase):
         self.assertEqual(rejected.a_voltage, 0.0)
         self.assertIsNone(rejected.n_current)
 
+    def test_signed_phase_currents_are_kept(self) -> None:
+        """Power splits use |I|, so a dropped current sign would still pass those cases.
+
+        Sigenstor reads signed amps from EM status and Modbus. Export on L2 must
+        stay negative after decode.
+        """
+        regs = [0xFFFF] * REGISTER_COUNT
+
+        def put_f32(addr: int, value: float) -> None:
+            off = addr - REGISTER_START
+            regs[off : off + 2] = _f32_regs(value)
+
+        put_f32(320, 1.5)
+        put_f32(322, -0.25)
+        put_f32(324, 0.5)
+
+        parsed = parse_registers(regs)
+        self.assertTrue(parsed.raw_ok)
+        self.assertAlmostEqual(parsed.a_current, 1.5, places=3)
+        self.assertAlmostEqual(parsed.b_current, -0.25, places=3)
+        self.assertAlmostEqual(parsed.c_current, 0.5, places=3)
+
+    def test_lifetime_energy_slots_keep_import_export_and_unavailable(self) -> None:
+        """Each FLOAT64 energy slot must land on its own field.
+
+        Existing cases only write L1 import and the import total. A swapped L2/L3
+        or export address would still pass, and treating 0xFFFF as 0 Wh would
+        make ALFEN_USE_ENERGY replace lifetime counters with zeros.
+        """
+        regs = [0xFFFF] * REGISTER_COUNT
+
+        def put_f64(addr: int, value: float) -> None:
+            off = addr - REGISTER_START
+            regs[off : off + 4] = _f64_regs(value)
+
+        put_f64(362, 11.5)
+        put_f64(366, 22.5)
+        put_f64(370, 33.5)
+        put_f64(374, 67.5)
+        put_f64(378, 1.25)
+        put_f64(382, 2.5)
+        put_f64(386, 3.75)
+        put_f64(390, 7.5)
+
+        parsed = parse_registers(regs)
+        self.assertTrue(parsed.raw_ok)
+        self.assertIsNotNone(parsed.a_total_act_energy)
+        self.assertIsNotNone(parsed.b_total_act_energy)
+        self.assertIsNotNone(parsed.c_total_act_energy)
+        self.assertIsNotNone(parsed.total_act)
+        self.assertIsNotNone(parsed.a_total_act_ret_energy)
+        self.assertIsNotNone(parsed.b_total_act_ret_energy)
+        self.assertIsNotNone(parsed.c_total_act_ret_energy)
+        self.assertIsNotNone(parsed.total_act_ret)
+        self.assertAlmostEqual(parsed.a_total_act_energy, 11.5, places=2)
+        self.assertAlmostEqual(parsed.b_total_act_energy, 22.5, places=2)
+        self.assertAlmostEqual(parsed.c_total_act_energy, 33.5, places=2)
+        self.assertAlmostEqual(parsed.total_act, 67.5, places=2)
+        self.assertAlmostEqual(parsed.a_total_act_ret_energy, 1.25, places=2)
+        self.assertAlmostEqual(parsed.b_total_act_ret_energy, 2.5, places=2)
+        self.assertAlmostEqual(parsed.c_total_act_ret_energy, 3.75, places=2)
+        self.assertAlmostEqual(parsed.total_act_ret, 7.5, places=2)
+
+        missing = [0xFFFF] * REGISTER_COUNT
+        unavailable = parse_registers(missing)
+        self.assertTrue(unavailable.raw_ok)
+        self.assertIsNone(unavailable.a_total_act_energy)
+        self.assertIsNone(unavailable.b_total_act_energy)
+        self.assertIsNone(unavailable.c_total_act_energy)
+        self.assertIsNone(unavailable.total_act)
+        self.assertIsNone(unavailable.a_total_act_ret_energy)
+        self.assertIsNone(unavailable.b_total_act_ret_energy)
+        self.assertIsNone(unavailable.c_total_act_ret_energy)
+        self.assertIsNone(unavailable.total_act_ret)
+
+        zeroed = [0xFFFF] * REGISTER_COUNT
+        zeroed[362 - REGISTER_START : 362 - REGISTER_START + 4] = _f64_regs(0.0)
+        zeroed[390 - REGISTER_START : 390 - REGISTER_START + 4] = _f64_regs(0.0)
+        explicit_zero = parse_registers(zeroed)
+        self.assertTrue(explicit_zero.raw_ok)
+        self.assertEqual(explicit_zero.a_total_act_energy, 0.0)
+        self.assertEqual(explicit_zero.total_act_ret, 0.0)
+        self.assertIsNone(explicit_zero.b_total_act_energy)
+
+    def test_nonfinite_export_energy_rejects_the_whole_block(self) -> None:
+        regs = [0] * REGISTER_COUNT
+        regs[344 - REGISTER_START : 344 - REGISTER_START + 2] = _f32_regs(1500.0)
+        regs[390 - REGISTER_START : 390 - REGISTER_START + 4] = _f64_regs(float("nan"))
+
+        parsed = parse_registers(regs)
+        self.assertFalse(parsed.raw_ok)
+        self.assertEqual(parsed.errors, ["invalid_float64:390"])
+        self.assertEqual(parsed.total_act_power, 0.0)
+        self.assertIsNone(parsed.total_act_ret)
+
 
 if __name__ == "__main__":
     unittest.main()
