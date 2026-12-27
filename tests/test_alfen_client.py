@@ -269,6 +269,66 @@ class AlfenInvalidBlockTests(unittest.TestCase):
         self.assertEqual(client.error_count, 1)
         self.assertEqual(client.last_error, "invalid_float64:374")
 
+    def test_invalid_block_keeps_per_phase_lifetime_energy(self) -> None:
+        """Keep-last must restore every lifetime slot, not only the totals.
+
+        A short block republishes the merged sample. If L2/L3 import or any
+        export field were dropped, ALFEN_USE_ENERGY would write 0 Wh onto that
+        phase while the existing total-only assertion still passed.
+        """
+        store = EnergyStore(
+            state_path="/tmp/sigelly-alfen-phase-energy.json",
+            use_alfen_energy=True,
+        )
+        client = AlfenClient("127.0.0.1", port=1, on_update=store.update_from_alfen)
+        client._ensure_connected = lambda: True  # type: ignore[method-assign]
+        good_regs = _register_block()
+
+        def put_f64(regs: list[int], addr: int, value: float) -> None:
+            offset = addr - REGISTER_START
+            regs[offset : offset + 4] = list(struct.unpack(">HHHH", struct.pack(">d", value)))
+
+        put_f64(good_regs, 362, 11.5)
+        put_f64(good_regs, 366, 22.5)
+        put_f64(good_regs, 370, 33.5)
+        put_f64(good_regs, 374, 67.5)
+        put_f64(good_regs, 378, 1.25)
+        put_f64(good_regs, 382, 2.5)
+        put_f64(good_regs, 386, 3.75)
+        put_f64(good_regs, 390, 7.5)
+        client._read_holding = lambda: list(good_regs)  # type: ignore[method-assign]
+
+        good = client.poll_once()
+        self.assertTrue(good.raw_ok)
+        self.assertAlmostEqual(store.state.energy.b_total_act_energy, 22.5, places=2)
+        self.assertAlmostEqual(store.state.energy.c_total_act_ret_energy, 3.75, places=2)
+        self.assertEqual(store.state.energy.source, "alfen")
+
+        client._read_holding = lambda: [0] * 10  # type: ignore[method-assign]
+        failed = client.poll_once()
+
+        self.assertFalse(failed.raw_ok)
+        self.assertAlmostEqual(failed.a_total_act_energy or 0.0, 11.5, places=2)
+        self.assertAlmostEqual(failed.b_total_act_energy or 0.0, 22.5, places=2)
+        self.assertAlmostEqual(failed.c_total_act_energy or 0.0, 33.5, places=2)
+        self.assertAlmostEqual(failed.total_act or 0.0, 67.5, places=2)
+        self.assertAlmostEqual(failed.a_total_act_ret_energy or 0.0, 1.25, places=2)
+        self.assertAlmostEqual(failed.b_total_act_ret_energy or 0.0, 2.5, places=2)
+        self.assertAlmostEqual(failed.c_total_act_ret_energy or 0.0, 3.75, places=2)
+        self.assertAlmostEqual(failed.total_act_ret or 0.0, 7.5, places=2)
+
+        energy = store.state.energy
+        self.assertEqual(energy.source, "alfen")
+        self.assertAlmostEqual(energy.a_total_act_energy, 11.5, places=2)
+        self.assertAlmostEqual(energy.b_total_act_energy, 22.5, places=2)
+        self.assertAlmostEqual(energy.c_total_act_energy, 33.5, places=2)
+        self.assertAlmostEqual(energy.total_act, 67.5, places=2)
+        self.assertAlmostEqual(energy.a_total_act_ret_energy, 1.25, places=2)
+        self.assertAlmostEqual(energy.b_total_act_ret_energy, 2.5, places=2)
+        self.assertAlmostEqual(energy.c_total_act_ret_energy, 3.75, places=2)
+        self.assertAlmostEqual(energy.total_act_ret, 7.5, places=2)
+        self.assertFalse(store.state.alfen_ok)
+
     def test_outage_keeps_last_readings_and_recovery_clears_errors(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
