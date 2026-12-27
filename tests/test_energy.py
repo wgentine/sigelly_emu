@@ -289,14 +289,29 @@ class EnergyStoreTests(unittest.TestCase):
     def test_only_energy_counters_survive_reload(self) -> None:
         store = self._store()
         store.update_from_alfen(_meter(a_voltage=230.0, total_act_power=0.0))
+        store.state.energy.a_total_act_energy = 11.5
+        store.state.energy.b_total_act_energy = 22.5
+        store.state.energy.c_total_act_energy = 33.5
         store.state.energy.total_act = 80.5
-        store.state.energy.total_act_ret = 1.25
+        store.state.energy.a_total_act_ret_energy = 1.25
+        store.state.energy.b_total_act_ret_energy = 2.5
+        store.state.energy.c_total_act_ret_energy = 3.75
+        store.state.energy.total_act_ret = 7.5
+        store.state.energy.source = "alfen"
         store.state.a_voltage = 230.0
         store.save()
 
         loaded = self._store()
-        self.assertAlmostEqual(loaded.state.energy.total_act, 80.5, places=3)
-        self.assertAlmostEqual(loaded.state.energy.total_act_ret, 1.25, places=3)
+        energy = loaded.state.energy
+        self.assertAlmostEqual(energy.a_total_act_energy, 11.5, places=3)
+        self.assertAlmostEqual(energy.b_total_act_energy, 22.5, places=3)
+        self.assertAlmostEqual(energy.c_total_act_energy, 33.5, places=3)
+        self.assertAlmostEqual(energy.total_act, 80.5, places=3)
+        self.assertAlmostEqual(energy.a_total_act_ret_energy, 1.25, places=3)
+        self.assertAlmostEqual(energy.b_total_act_ret_energy, 2.5, places=3)
+        self.assertAlmostEqual(energy.c_total_act_ret_energy, 3.75, places=3)
+        self.assertAlmostEqual(energy.total_act_ret, 7.5, places=3)
+        self.assertEqual(energy.source, "alfen")
         self.assertEqual(loaded.state.a_voltage, 0.0)
         self.assertFalse(loaded.state.alfen_ok)
 

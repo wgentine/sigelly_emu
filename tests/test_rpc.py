@@ -88,6 +88,78 @@ class RpcHandlerTests(unittest.TestCase):
         self.assertAlmostEqual(later_em["total_act_power"], 1750.0, places=3)
         self.assertAlmostEqual(later_energy["total_act"], 42.5, places=2)
 
+    def test_status_keeps_distinct_phase_and_energy_fields(self) -> None:
+        """RPC snapshots must not collapse phases or swap import with export.
+
+        Existing cases only follow L1 voltage and the energy totals. A swapped
+        L2/L3 field, or import written onto the return counter, would still pass
+        while Sigenstor billed the wrong phase.
+        """
+        state = self.handler.store.state
+        state.a_voltage = 228.1
+        state.b_voltage = 229.2
+        state.c_voltage = 230.3
+        state.a_current = 1.5
+        state.b_current = -0.25
+        state.c_current = 0.5
+        state.a_act_power = 300.0
+        state.b_act_power = -50.0
+        state.c_act_power = 80.0
+        state.a_aprt_power = 320.0
+        state.b_aprt_power = 60.0
+        state.c_aprt_power = 90.0
+        state.a_pf = 0.95
+        state.b_pf = -0.8
+        state.c_pf = 0.7
+        state.a_freq = 49.8
+        state.b_freq = 50.0
+        state.c_freq = 50.2
+        state.n_current = -0.4
+        state.total_act_power = 330.0
+        state.total_aprt_power = 470.0
+        state.energy.a_total_act_energy = 11.5
+        state.energy.b_total_act_energy = 22.5
+        state.energy.c_total_act_energy = 33.5
+        state.energy.total_act = 67.5
+        state.energy.a_total_act_ret_energy = 1.25
+        state.energy.b_total_act_ret_energy = 2.5
+        state.energy.c_total_act_ret_energy = 3.75
+        state.energy.total_act_ret = 7.5
+
+        em = self.handler.handle_get_result("EM.GetStatus", {"id": 0})
+        self.assertAlmostEqual(em["a_voltage"], 228.1, places=1)
+        self.assertAlmostEqual(em["b_voltage"], 229.2, places=1)
+        self.assertAlmostEqual(em["c_voltage"], 230.3, places=1)
+        self.assertAlmostEqual(em["a_current"], 1.5, places=3)
+        self.assertAlmostEqual(em["b_current"], -0.25, places=3)
+        self.assertAlmostEqual(em["c_current"], 0.5, places=3)
+        self.assertAlmostEqual(em["a_act_power"], 300.0, places=1)
+        self.assertAlmostEqual(em["b_act_power"], -50.0, places=1)
+        self.assertAlmostEqual(em["c_act_power"], 80.0, places=1)
+        self.assertAlmostEqual(em["a_aprt_power"], 320.0, places=1)
+        self.assertAlmostEqual(em["b_aprt_power"], 60.0, places=1)
+        self.assertAlmostEqual(em["c_aprt_power"], 90.0, places=1)
+        self.assertAlmostEqual(em["a_pf"], 0.95, places=2)
+        self.assertAlmostEqual(em["b_pf"], -0.8, places=2)
+        self.assertAlmostEqual(em["c_pf"], 0.7, places=2)
+        self.assertAlmostEqual(em["a_freq"], 49.8, places=1)
+        self.assertAlmostEqual(em["b_freq"], 50.0, places=1)
+        self.assertAlmostEqual(em["c_freq"], 50.2, places=1)
+        self.assertAlmostEqual(em["n_current"], -0.4, places=3)
+        self.assertAlmostEqual(em["total_current"], 1.75, places=3)
+        self.assertAlmostEqual(em["total_act_power"], 330.0, places=3)
+        self.assertAlmostEqual(em["total_aprt_power"], 470.0, places=3)
+
+        energy = self.handler.handle_get_result("EMData.GetStatus", {"id": 0})
+        self.assertAlmostEqual(energy["a_total_act_energy"], 11.5, places=2)
+        self.assertAlmostEqual(energy["b_total_act_energy"], 22.5, places=2)
+        self.assertAlmostEqual(energy["c_total_act_energy"], 33.5, places=2)
+        self.assertAlmostEqual(energy["total_act"], 67.5, places=2)
+        self.assertAlmostEqual(energy["a_total_act_ret_energy"], 1.25, places=2)
+        self.assertAlmostEqual(energy["b_total_act_ret_energy"], 2.5, places=2)
+        self.assertAlmostEqual(energy["c_total_act_ret_energy"], 3.75, places=2)
+        self.assertAlmostEqual(energy["total_act_ret"], 7.5, places=2)
+
     def test_batch_preserves_order(self) -> None:
         results = self.handler.handle_batch(
             [
